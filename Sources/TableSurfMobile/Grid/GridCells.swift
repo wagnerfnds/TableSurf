@@ -41,6 +41,12 @@ final class GridDataCell: GridLinedCell {
     let label = UILabel()
     private let linkIcon = UIImageView(image: UIImage(systemName: "arrow.up.forward.circle.fill"))
     private var showsLink = false
+    /// Miniatura de BLOB de imagem, à esquerda do rótulo.
+    private let thumbnail = UIImageView()
+    private var showsThumbnail = false
+    /// Identifica o pedido de miniatura em curso: a célula pode ser reusada para outro
+    /// valor antes da miniatura anterior ficar pronta.
+    private var thumbnailRequest = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -52,7 +58,21 @@ final class GridDataCell: GridLinedCell {
         linkIcon.contentMode = .scaleAspectFit
         linkIcon.isHidden = true
         contentView.addSubview(linkIcon)
+        thumbnail.contentMode = .scaleAspectFill
+        thumbnail.clipsToBounds = true
+        thumbnail.layer.cornerRadius = 3
+        thumbnail.layer.cornerCurve = .continuous
+        thumbnail.backgroundColor = .tertiarySystemFill
+        thumbnail.tintColor = .tertiaryLabel
+        thumbnail.isHidden = true
+        contentView.addSubview(thumbnail)
         isAccessibilityElement = true
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        thumbnailRequest += 1
+        thumbnail.image = nil
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -61,7 +81,11 @@ final class GridDataCell: GridLinedCell {
         super.layoutSubviews()
         let bounds = contentView.bounds
         let iconSize: CGFloat = showsLink ? 14 : 0
-        label.frame = bounds.insetBy(dx: 8, dy: 0).inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: showsLink ? iconSize + 4 : 0))
+        let thumbSize = showsThumbnail ? max(16, bounds.height - 8) : 0
+        thumbnail.frame = CGRect(x: 6, y: (bounds.height - thumbSize) / 2, width: thumbSize, height: thumbSize)
+        label.frame = bounds.insetBy(dx: 8, dy: 0).inset(by: UIEdgeInsets(
+            top: 0, left: showsThumbnail ? thumbSize + 4 : 0, bottom: 0, right: showsLink ? iconSize + 4 : 0
+        ))
         linkIcon.frame = CGRect(x: bounds.maxX - 8 - iconSize, y: (bounds.height - iconSize) / 2, width: iconSize, height: iconSize)
     }
 
@@ -77,6 +101,8 @@ final class GridDataCell: GridLinedCell {
         contentView.backgroundColor = background
         showsLink = isLink && value != nil && value != .null
         linkIcon.isHidden = !showsLink
+        showsThumbnail = false
+        thumbnail.isHidden = true
         guard let value, !deferred else {
             label.text = "‹carregar›"
             label.font = italicFont
@@ -92,7 +118,13 @@ final class GridDataCell: GridLinedCell {
             label.font = italicFont
             label.textColor = .tertiaryLabel
             label.textAlignment = .left
-        case .blob, .truncated(_, _, true):
+        case .blob(let data):
+            label.text = BlobInspector.label(for: data)
+            label.font = italicFont
+            label.textColor = .secondaryLabel
+            label.textAlignment = .left
+            if BlobInspector.imageFormat(of: data) != nil { showThumbnail(for: data) }
+        case .truncated(_, _, true):
             label.text = value.display
             label.font = italicFont
             label.textColor = .secondaryLabel
@@ -112,7 +144,33 @@ final class GridDataCell: GridLinedCell {
             label.textAlignment = value.isNumeric ? .right : .left
         }
         accessibilityLabel = "\(columnName): \(value == .null ? "nulo" : value.display)"
+        if case .blob(let data) = value {
+            accessibilityLabel = "\(columnName): \(BlobInspector.label(for: data))"
+        }
         setNeedsLayout()
+    }
+
+    private static let thumbnailPixels = 96
+    private static let placeholder = UIImage(systemName: "photo")
+
+    private func showThumbnail(for data: Data) {
+        showsThumbnail = true
+        thumbnail.isHidden = false
+        thumbnailRequest += 1
+        let request = thumbnailRequest
+        if let cached = BlobThumbnails.cached(data, maxPixel: Self.thumbnailPixels) {
+            thumbnail.image = cached
+            thumbnail.contentMode = .scaleAspectFill
+            return
+        }
+        thumbnail.image = Self.placeholder
+        thumbnail.contentMode = .center
+        Task { @MainActor [weak self] in
+            let image = await BlobThumbnails.thumbnail(data, maxPixel: Self.thumbnailPixels)
+            guard let self, self.thumbnailRequest == request, let image else { return }
+            self.thumbnail.image = image
+            self.thumbnail.contentMode = .scaleAspectFill
+        }
     }
 }
 

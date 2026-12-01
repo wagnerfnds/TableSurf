@@ -64,6 +64,9 @@ public struct ConnectionConfig: Codable, Identifiable, Hashable, Sendable {
     public var cachedDatabases: [String]?
     /// Túnel SSH. Opcional para os JSONs gravados antes do recurso continuarem decodificando.
     public var ssh: SSHConfig?
+    /// Pasta do workspace onde a conexão fica. `nil` (ou uma pasta que não existe mais no
+    /// workspace) = conexão solta, fora de qualquer pasta. Opcional pelo mesmo motivo.
+    public var folderID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -78,7 +81,8 @@ public struct ConnectionConfig: Codable, Identifiable, Hashable, Sendable {
         useTLS: Bool = false,
         color: String? = nil,
         cachedDatabases: [String]? = nil,
-        ssh: SSHConfig? = nil
+        ssh: SSHConfig? = nil,
+        folderID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -93,6 +97,7 @@ public struct ConnectionConfig: Codable, Identifiable, Hashable, Sendable {
         self.color = color
         self.cachedDatabases = cachedDatabases
         self.ssh = ssh
+        self.folderID = folderID
     }
 
     public var databasesCache: [String] { cachedDatabases ?? [] }
@@ -129,15 +134,63 @@ extension ConnectionConfig {
     }
 }
 
+/// Pasta de conexões dentro de um workspace (ex.: "Produção", "Homologação").
+public struct ConnectionFolder: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    /// Recolhida na lista de conexões. Guardado para a lista reabrir como foi deixada.
+    public var isCollapsed: Bool
+
+    public init(id: UUID = UUID(), name: String, isCollapsed: Bool = false) {
+        self.id = id
+        self.name = name
+        self.isCollapsed = isCollapsed
+    }
+}
+
 public struct Workspace: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var connections: [ConnectionConfig]
+    /// Pastas do workspace, na ordem em que aparecem.
+    public var folders: [ConnectionFolder]
 
-    public init(id: UUID = UUID(), name: String = "Novo workspace", connections: [ConnectionConfig] = []) {
+    public init(
+        id: UUID = UUID(),
+        name: String = "Novo workspace",
+        connections: [ConnectionConfig] = [],
+        folders: [ConnectionFolder] = []
+    ) {
         self.id = id
         self.name = name
         self.connections = connections
+        self.folders = folders
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, connections, folders }
+
+    /// `folders` ausente nos JSONs gravados antes das pastas: decodifica como lista vazia.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        connections = try container.decode([ConnectionConfig].self, forKey: .connections)
+        folders = try container.decodeIfPresent([ConnectionFolder].self, forKey: .folders) ?? []
+    }
+
+    /// Conexões de uma pasta, na ordem guardada.
+    public func connections(in folderID: UUID) -> [ConnectionConfig] {
+        connections.filter { $0.folderID == folderID }
+    }
+
+    /// Conexões fora de qualquer pasta — inclui as que apontam para uma pasta que não
+    /// existe neste workspace (movidas de outro workspace, ou pasta removida no Mac).
+    public var looseConnections: [ConnectionConfig] {
+        let ids = Set(folders.map(\.id))
+        return connections.filter { connection in
+            guard let folderID = connection.folderID else { return true }
+            return !ids.contains(folderID)
+        }
     }
 }
 
@@ -352,11 +405,21 @@ public struct QueryResult: Sendable {
     public var columns: [String]
     public var rows: [[SQLValue]]
     public var affectedRows: Int?
+    /// Tipo de cada coluna como o servidor o descreveu (ex.: "integer", "varchar(255)").
+    /// `nil` quando o driver não informa; uma entrada vazia quando aquela coluna não tem tipo.
+    public var columnTypes: [String]?
 
-    public init(columns: [String], rows: [[SQLValue]], affectedRows: Int? = nil) {
+    public init(columns: [String], rows: [[SQLValue]], affectedRows: Int? = nil, columnTypes: [String]? = nil) {
         self.columns = columns
         self.rows = rows
         self.affectedRows = affectedRows
+        self.columnTypes = columnTypes
+    }
+
+    /// Tipo da coluna `index`, ou `nil` quando desconhecido.
+    public func type(ofColumn index: Int) -> String? {
+        guard let columnTypes, index < columnTypes.count, !columnTypes[index].isEmpty else { return nil }
+        return columnTypes[index]
     }
 }
 

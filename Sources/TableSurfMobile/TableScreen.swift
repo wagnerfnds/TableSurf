@@ -61,6 +61,7 @@ private struct TableDataPane: View {
     @State private var sharedFile: SharedFile?
     @State private var exportProgress: String?
     @State private var deletingRow: Int?
+    @State private var blobPreview: BlobPreviewTarget?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,6 +95,7 @@ private struct TableDataPane: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .blobPreview($blobPreview)
         .sheet(isPresented: $showFilters) {
             NavigationStack {
                 FilterSheet(model: model)
@@ -363,6 +365,38 @@ private struct TableDataPane: View {
                 }
             }
         })
+
+        // BLOB: a grade pode ter só um pedaço (ou nada) dos bytes — carrega o valor
+        // inteiro antes de abrir a imagem ou o hex.
+        let isBinary: Bool = {
+            switch value {
+            case .blob, .truncated(_, _, true): return true
+            default:
+                // Coluna adiada (não veio no SELECT da grade): decide pelo tipo declarado.
+                let type = column.type.lowercased()
+                return model.deferredColumns.contains(col) && ["blob", "bytea", "binary"].contains { type.contains($0) }
+            }
+        }()
+        if isBinary {
+            let isImage: Bool = {
+                if case .blob(let data) = value { return BlobInspector.imageFormat(of: data) != nil }
+                return false
+            }()
+            actions.insert(UIAction(
+                title: isImage ? "Ver imagem" : "Ver conteúdo",
+                image: UIImage(systemName: isImage ? "photo" : "eye")
+            ) { _ in
+                Task { @MainActor in
+                    if model.needsFullValue(row: row, col: col) { await model.loadFullValue(row: row, col: col) }
+                    guard row < model.rows.count, col < model.rows[row].count,
+                          case .blob(let data) = model.rows[row][col] else {
+                        model.notice = "Não foi possível carregar o conteúdo"
+                        return
+                    }
+                    blobPreview = BlobPreviewTarget(title: column.name, data: data)
+                }
+            }, at: 0)
+        }
 
         var navigation: [UIMenuElement] = []
         if !value.isTruncated, !model.deferredColumns.contains(col) {

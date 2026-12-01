@@ -212,11 +212,12 @@ public final class PostgresDriver: DatabaseDriver, @unchecked Sendable {
         do {
             let sequence = try await client.query(PostgresQuery(unsafeSQL: sql))
             let columnNames = sequence.columns.map(\.name)
+            let columnTypes = sequence.columns.map(Self.typeName)
             var rows: [[SQLValue]] = []
             for try await row in sequence {
                 rows.append(Self.decode(row: row, columns: columnNames.count, previewLimit: previewLimit))
             }
-            return QueryResult(columns: columnNames, rows: rows)
+            return QueryResult(columns: columnNames, rows: rows, columnTypes: columnTypes)
         } catch {
             // Cancelamento não é falha: precisa atravessar sem virar queryFailed, senão
             // quem cancela (ex.: exportação de dump) não reconhece e trata como erro.
@@ -235,17 +236,18 @@ public final class PostgresDriver: DatabaseDriver, @unchecked Sendable {
         do {
             let sequence = try await client.query(PostgresQuery(unsafeSQL: sql))
             let columnNames = sequence.columns.map(\.name)
+            let columnTypes = sequence.columns.map(Self.typeName)
             var buffer: [[SQLValue]] = []
             buffer.reserveCapacity(batchSize)
             for try await row in sequence {
                 buffer.append(Self.decode(row: row, columns: columnNames.count, previewLimit: previewLimit))
                 if buffer.count >= batchSize {
-                    try onBatch(RowBatch(columns: columnNames, rows: buffer))
+                    try onBatch(RowBatch(columns: columnNames, rows: buffer, columnTypes: columnTypes))
                     buffer.removeAll(keepingCapacity: true)
                 }
             }
             if !buffer.isEmpty {
-                try onBatch(RowBatch(columns: columnNames, rows: buffer))
+                try onBatch(RowBatch(columns: columnNames, rows: buffer, columnTypes: columnTypes))
             }
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
@@ -263,6 +265,32 @@ public final class PostgresDriver: DatabaseDriver, @unchecked Sendable {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw DriverError.queryFailed(Self.describe(error))
         }
+    }
+
+    /// Nome do tipo de uma coluna do resultado, com tamanho/precisão quando o
+    /// modificador traz (`varchar(80)`, `numeric(10,2)`). Tipos sem nome conhecido pelo
+    /// PostgresNIO (enums, domínios, extensões) saem pelo OID.
+    static func typeName(_ column: PostgresColumn) -> String {
+        let type = column.dataType
+        let modifier = Int(column.dataTypeModifier)
+        var name: String
+        switch type {
+        case .bpchar: name = "char"
+        case .timestamptz: name = "timestamptz"
+        default: name = (type.knownSQLName ?? "oid \(type.rawValue)").lowercased()
+        }
+        switch type {
+        case .varchar, .bpchar:
+            if modifier > 4 { name += "(\(modifier - 4))" }
+        case .numeric:
+            if modifier > 4 {
+                let packed = modifier - 4
+                name += "(\(packed >> 16),\(packed & 0xFFFF))"
+            }
+        default:
+            break
+        }
+        return name
     }
 
     /// Decodifica por POSIÇÃO. A leitura por NOME (`makeRandomAccess()[nome]`) devolve

@@ -68,6 +68,10 @@ for touch:
 - **Filters** as removable chips, **pull to refresh**, sort by tapping a header
 - **SQL console** with syntax highlighting, autocomplete suggestions and SQL keys above the
   keyboard, run selection / statement under cursor, cancel, history and saved queries
+- **Column types** in the result header and row form, for tables and console results alike
+- **Images stored in BLOB columns** (PNG, JPEG, GIF, WebP, HEIC…) show as thumbnails in the
+  grid and open full screen with zoom, share and save to Photos; other blobs open as text or hex
+- **Folders** inside each workspace to organize connections, collapsible, with "Move to…"
 - Structure editing, relations, triggers and DDL; CSV/JSON/SQL export and dumps through
   the share sheet
 - SQLite files are imported from the Files app (they live in *On My iPhone › TableSurf*)

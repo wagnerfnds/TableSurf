@@ -213,6 +213,8 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
                 switch row[index] {
                 case .null: length = 4
                 case .text(let text): length = min(text.count, 48)
+                // Rótulo "PNG · 24 KB" + espaço da miniatura (~4 caracteres).
+                case .blob(let data): length = BlobInspector.label(for: data).count + 4
                 default: length = min(row[index].display.count, 48)
                 }
                 if length > longest { longest = length }

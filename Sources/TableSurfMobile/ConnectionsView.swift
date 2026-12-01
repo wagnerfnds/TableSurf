@@ -14,6 +14,9 @@ struct ConnectionsView: View {
     @State private var renamingWorkspace: Workspace?
     @State private var deletingConnection: ConnectionConfig?
     @State private var deletingWorkspace: Workspace?
+    @State private var folderPrompt: FolderPrompt?
+    @State private var folderName = ""
+    @State private var deletingFolder: FolderRef?
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -22,34 +25,39 @@ struct ConnectionsView: View {
                 let connections = filtered(workspace.connections)
                 if !connections.isEmpty || search.isEmpty {
                     Section {
-                        ForEach(connections) { connection in
-                            ConnectionRow(connection: connection)
-                                .tag(connection.id)
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        deletingConnection = connection
-                                    } label: { Label("Remover", systemImage: "trash") }
-                                    Button {
-                                        editing = ConnectionDraft(config: connection, workspaceID: workspace.id)
-                                    } label: { Label("Editar", systemImage: "pencil") }
-                                    .tint(.indigo)
-                                }
-                                .swipeActions(edge: .leading) {
-                                    if state.active[connection.id] != nil {
-                                        Button {
-                                            disconnect(connection.id)
-                                        } label: { Label("Desconectar", systemImage: "bolt.slash") }
-                                        .tint(.orange)
+                        ForEach(workspace.folders) { folder in
+                            let inFolder = filtered(workspace.connections(in: folder.id))
+                            if search.isEmpty || !inFolder.isEmpty {
+                                DisclosureGroup(isExpanded: expansion(of: folder, in: workspace)) {
+                                    ForEach(inFolder) { connection in
+                                        connectionRow(connection, in: workspace)
                                     }
+                                    if inFolder.isEmpty {
+                                        Button {
+                                            newConnection(in: workspace.id, folder: folder.id)
+                                        } label: {
+                                            Label("Adicionar conexão", systemImage: "plus.circle")
+                                                .font(.subheadline)
+                                                .foregroundStyle(.tint)
+                                        }
+                                    }
+                                } label: {
+                                    folderLabel(folder, count: workspace.connections(in: folder.id).count)
+                                        .contextMenu { folderMenu(folder, in: workspace) }
                                 }
-                                .contextMenu { menu(for: connection, in: workspace) }
+                            }
+                        }
+                        ForEach(filtered(workspace.looseConnections)) { connection in
+                            connectionRow(connection, in: workspace)
                         }
                         if connections.isEmpty {
-                            Button {
-                                newConnection(in: workspace.id)
-                            } label: {
-                                Label("Adicionar conexão", systemImage: "plus.circle")
-                                    .foregroundStyle(.tint)
+                            if workspace.folders.isEmpty {
+                                Button {
+                                    newConnection(in: workspace.id)
+                                } label: {
+                                    Label("Adicionar conexão", systemImage: "plus.circle")
+                                        .foregroundStyle(.tint)
+                                }
                             }
                         }
                     } header: {
@@ -77,11 +85,24 @@ struct ConnectionsView: View {
                     Button { newConnection(in: nil) } label: {
                         Label("Nova conexão", systemImage: "cylinder.split.1x2")
                     }
+                    if state.workspaces.count > 1 {
+                        Menu {
+                            ForEach(state.workspaces) { workspace in
+                                Button(workspace.name) { promptNewFolder(in: workspace.id) }
+                            }
+                        } label: {
+                            Label("Nova pasta", systemImage: "folder.badge.plus")
+                        }
+                    } else {
+                        Button { promptNewFolder(in: nil) } label: {
+                            Label("Nova pasta", systemImage: "folder.badge.plus")
+                        }
+                    }
                     Button {
                         newWorkspaceName = ""
                         showNewWorkspace = true
                     } label: {
-                        Label("Novo workspace", systemImage: "folder.badge.plus")
+                        Label("Novo workspace", systemImage: "square.stack.3d.up.badge.automatic")
                     }
                 } label: {
                     Label("Adicionar", systemImage: "plus")
@@ -142,6 +163,33 @@ struct ConnectionsView: View {
         } message: {
             Text("A senha guardada no Keychain também é apagada.")
         }
+        .alert(folderPrompt?.title ?? "", isPresented: .init(
+            get: { folderPrompt != nil },
+            set: { if !$0 { folderPrompt = nil } }
+        )) {
+            TextField("Nome da pasta", text: $folderName)
+            Button(folderPrompt?.isRename == true ? "Salvar" : "Criar") { commitFolderPrompt() }
+            Button("Cancelar", role: .cancel) { folderPrompt = nil }
+        } message: {
+            if folderPrompt?.isRename != true {
+                Text("Pastas organizam as conexões dentro do workspace — por ambiente, cliente ou serviço.")
+            }
+        }
+        .confirmationDialog(
+            "Remover a pasta “\(deletingFolder?.name ?? "")”?",
+            isPresented: .init(get: { deletingFolder != nil }, set: { if !$0 { deletingFolder = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remover pasta", role: .destructive) {
+                if let folder = deletingFolder {
+                    state.deleteFolder(folder.id, in: folder.workspaceID)
+                    Haptics.success()
+                }
+                deletingFolder = nil
+            }
+        } message: {
+            Text("As conexões da pasta continuam no workspace, fora de pastas.")
+        }
         .confirmationDialog(
             "Remover o workspace “\(deletingWorkspace?.name ?? "")”?",
             isPresented: .init(get: { deletingWorkspace != nil }, set: { if !$0 { deletingWorkspace = nil } }),
@@ -174,6 +222,11 @@ struct ConnectionsView: View {
             Menu {
                 Button { newConnection(in: workspace.id) } label: {
                     Label("Nova conexão aqui", systemImage: "plus")
+                }
+                Button {
+                    promptNewFolder(in: workspace.id)
+                } label: {
+                    Label("Nova pasta", systemImage: "folder.badge.plus")
                 }
                 Button {
                     newWorkspaceName = workspace.name
@@ -222,11 +275,9 @@ struct ConnectionsView: View {
         } label: {
             Label("Duplicar", systemImage: "plus.square.on.square")
         }
-        if state.workspaces.count > 1 {
+        if state.workspaces.count > 1 || !workspace.folders.isEmpty {
             Menu {
-                ForEach(state.workspaces.filter { $0.id != workspace.id }) { target in
-                    Button(target.name) { move(connection, to: target.id) }
-                }
+                moveTargets(for: connection, in: workspace)
             } label: {
                 Label("Mover para…", systemImage: "folder")
             }
@@ -267,10 +318,10 @@ struct ConnectionsView: View {
         }
     }
 
-    private func newConnection(in workspaceID: UUID?) {
+    private func newConnection(in workspaceID: UUID?, folder folderID: UUID? = nil) {
         if state.workspaces.isEmpty { state.addWorkspace(named: "Conexões") }
         let target = workspaceID ?? state.workspaces.first?.id
-        editing = ConnectionDraft(config: ConnectionConfig(), workspaceID: target, isNew: true)
+        editing = ConnectionDraft(config: ConnectionConfig(folderID: folderID), workspaceID: target, isNew: true)
     }
 
     private func disconnect(_ id: UUID) {
@@ -280,15 +331,160 @@ struct ConnectionsView: View {
         Haptics.tap()
     }
 
-    private func move(_ connection: ConnectionConfig, to workspaceID: UUID) {
-        for index in state.workspaces.indices {
-            state.workspaces[index].connections.removeAll { $0.id == connection.id }
-        }
-        if let index = state.workspaces.firstIndex(where: { $0.id == workspaceID }) {
-            state.workspaces[index].connections.append(connection)
-        }
-        WorkspaceStore.save(state.workspaces)
+    private func move(_ connection: ConnectionConfig, to workspaceID: UUID, folder folderID: UUID?) {
+        state.moveConnection(connection.id, to: workspaceID, folder: folderID)
+        Haptics.success()
     }
+
+    private func promptNewFolder(in workspaceID: UUID?) {
+        if state.workspaces.isEmpty { state.addWorkspace(named: "Conexões") }
+        guard let target = workspaceID ?? state.workspaces.first?.id else { return }
+        folderName = ""
+        folderPrompt = FolderPrompt(workspaceID: target, folderID: nil)
+    }
+
+    private func commitFolderPrompt() {
+        guard let prompt = folderPrompt else { return }
+        let name = folderName.trimmingCharacters(in: .whitespaces)
+        if let folderID = prompt.folderID {
+            if !name.isEmpty { state.renameFolder(folderID, in: prompt.workspaceID, to: name) }
+        } else {
+            state.addFolder(named: name.isEmpty ? "Nova pasta" : name, to: prompt.workspaceID)
+            Haptics.success()
+        }
+        folderPrompt = nil
+    }
+
+    // MARK: - Pastas
+
+    /// Durante a busca as pastas ficam abertas: o resultado não pode ficar escondido
+    /// dentro de uma pasta recolhida.
+    private func expansion(of folder: ConnectionFolder, in workspace: Workspace) -> Binding<Bool> {
+        Binding(
+            get: { !search.isEmpty || !folder.isCollapsed },
+            set: { expanded in
+                guard search.isEmpty else { return }
+                state.setFolderCollapsed(folder.id, in: workspace.id, collapsed: !expanded)
+            }
+        )
+    }
+
+    private func folderLabel(_ folder: ConnectionFolder, count: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: folder.isCollapsed && search.isEmpty ? "folder.fill" : "folder")
+                .foregroundStyle(.tint)
+                .frame(width: 24)
+            Text(folder.name)
+                .font(.body.weight(.medium))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text("\(count)")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Pasta \(folder.name), \(count) conexões")
+    }
+
+    @ViewBuilder
+    private func folderMenu(_ folder: ConnectionFolder, in workspace: Workspace) -> some View {
+        Button { newConnection(in: workspace.id, folder: folder.id) } label: {
+            Label("Nova conexão aqui", systemImage: "plus")
+        }
+        Button {
+            folderName = folder.name
+            folderPrompt = FolderPrompt(workspaceID: workspace.id, folderID: folder.id)
+        } label: {
+            Label("Renomear", systemImage: "pencil")
+        }
+        Divider()
+        Button(role: .destructive) {
+            deletingFolder = FolderRef(id: folder.id, workspaceID: workspace.id, name: folder.name)
+        } label: {
+            Label("Remover pasta", systemImage: "folder.badge.minus")
+        }
+    }
+
+    /// Destinos de "Mover para…": as outras pastas do mesmo workspace, "fora de pasta"
+    /// e os outros workspaces (cada um com suas pastas).
+    @ViewBuilder
+    private func moveTargets(for connection: ConnectionConfig, in workspace: Workspace) -> some View {
+        let current = workspace.folders.contains { $0.id == connection.folderID } ? connection.folderID : nil
+        if !workspace.folders.isEmpty {
+            Section(workspace.name) {
+                ForEach(workspace.folders.filter { $0.id != current }) { folder in
+                    Button { move(connection, to: workspace.id, folder: folder.id) } label: {
+                        Label(folder.name, systemImage: "folder")
+                    }
+                }
+                if current != nil {
+                    Button { move(connection, to: workspace.id, folder: nil) } label: {
+                        Label("Fora de pasta", systemImage: "tray")
+                    }
+                }
+            }
+        }
+        ForEach(state.workspaces.filter { $0.id != workspace.id }) { target in
+            if target.folders.isEmpty {
+                Button { move(connection, to: target.id, folder: nil) } label: {
+                    Label(target.name, systemImage: "square.stack.3d.up")
+                }
+            } else {
+                Menu {
+                    Button { move(connection, to: target.id, folder: nil) } label: {
+                        Label("Fora de pasta", systemImage: "tray")
+                    }
+                    ForEach(target.folders) { folder in
+                        Button { move(connection, to: target.id, folder: folder.id) } label: {
+                            Label(folder.name, systemImage: "folder")
+                        }
+                    }
+                } label: {
+                    Label(target.name, systemImage: "square.stack.3d.up")
+                }
+            }
+        }
+    }
+
+    // MARK: - Linha de conexão
+
+    private func connectionRow(_ connection: ConnectionConfig, in workspace: Workspace) -> some View {
+        ConnectionRow(connection: connection)
+            .tag(connection.id)
+            .swipeActions(edge: .trailing) {
+                Button(role: .destructive) {
+                    deletingConnection = connection
+                } label: { Label("Remover", systemImage: "trash") }
+                Button {
+                    editing = ConnectionDraft(config: connection, workspaceID: workspace.id)
+                } label: { Label("Editar", systemImage: "pencil") }
+                .tint(.indigo)
+            }
+            .swipeActions(edge: .leading) {
+                if state.active[connection.id] != nil {
+                    Button {
+                        disconnect(connection.id)
+                    } label: { Label("Desconectar", systemImage: "bolt.slash") }
+                    .tint(.orange)
+                }
+            }
+            .contextMenu { menu(for: connection, in: workspace) }
+    }
+}
+
+/// Alerta de criar (`folderID` nil) ou renomear uma pasta.
+private struct FolderPrompt {
+    var workspaceID: UUID
+    var folderID: UUID?
+    var isRename: Bool { folderID != nil }
+    var title: String { isRename ? "Renomear pasta" : "Nova pasta" }
+}
+
+private struct FolderRef {
+    var id: UUID
+    var workspaceID: UUID
+    var name: String
 }
 
 /// O que o formulário de conexão recebe para abrir.

@@ -102,12 +102,14 @@ public final class SQLiteDriver: DatabaseDriver, @unchecked Sendable {
     public func query(_ sql: String, previewLimit: Int?) async throws -> QueryResult {
         try queue.sync {
             var columns: [String] = []
+            var columnTypes: [String]?
             var rows: [[SQLValue]] = []
             try step(sql, batchSize: .max, previewLimit: previewLimit) { batch in
                 columns = batch.columns
+                columnTypes = batch.columnTypes
                 rows.append(contentsOf: batch.rows)
             }
-            return QueryResult(columns: columns, rows: rows)
+            return QueryResult(columns: columns, rows: rows, columnTypes: columnTypes)
         }
     }
 
@@ -135,7 +137,15 @@ public final class SQLiteDriver: DatabaseDriver, @unchecked Sendable {
             throw DriverError.queryFailed(lastError(db))
         }
         defer { sqlite3_finalize(statement) }
-        var columns: [String] = []
+        // Nomes e tipos declarados já existem depois do prepare: um SELECT sem linhas
+        // também mostra as colunas. Expressões (`count(*)`, `a || b`) não têm tipo
+        // declarado — para elas vale a classe de armazenamento da primeira linha.
+        let columnCount = sqlite3_column_count(statement)
+        let columns: [String] = (0..<columnCount).map { String(cString: sqlite3_column_name(statement, $0)) }
+        var columnTypes: [String] = (0..<columnCount).map { index in
+            sqlite3_column_decltype(statement, index).map { String(cString: $0).lowercased() } ?? ""
+        }
+        var typesFromFirstRow = false
         var rows: [[SQLValue]] = []
         while true {
             let code = sqlite3_step(statement)
@@ -147,9 +157,12 @@ public final class SQLiteDriver: DatabaseDriver, @unchecked Sendable {
                 if code != SQLITE_DONE { throw DriverError.queryFailed(lastError(db)) }
                 break
             }
-            let count = sqlite3_column_count(statement)
-            if columns.isEmpty {
-                columns = (0..<count).map { String(cString: sqlite3_column_name(statement, Int32($0))) }
+            let count = columnCount
+            if !typesFromFirstRow {
+                typesFromFirstRow = true
+                for index in columnTypes.indices where columnTypes[index].isEmpty {
+                    columnTypes[index] = Self.storageClassName(sqlite3_column_type(statement, Int32(index)))
+                }
             }
             var row: [SQLValue] = []
             row.reserveCapacity(Int(count))
@@ -194,12 +207,23 @@ public final class SQLiteDriver: DatabaseDriver, @unchecked Sendable {
             }
             rows.append(row)
             if rows.count >= batchSize {
-                try onBatch(RowBatch(columns: columns, rows: rows))
+                try onBatch(RowBatch(columns: columns, rows: rows, columnTypes: columnTypes))
                 rows.removeAll(keepingCapacity: true)
             }
         }
         // Sempre entrega o último lote, mesmo vazio: quem chama usa as colunas dele.
-        try onBatch(RowBatch(columns: columns, rows: rows))
+        try onBatch(RowBatch(columns: columns, rows: rows, columnTypes: columnTypes))
+    }
+
+    /// Classe de armazenamento de um valor, para colunas sem tipo declarado.
+    private static func storageClassName(_ code: Int32) -> String {
+        switch code {
+        case SQLITE_INTEGER: return "integer"
+        case SQLITE_FLOAT: return "real"
+        case SQLITE_TEXT: return "text"
+        case SQLITE_BLOB: return "blob"
+        default: return ""
+        }
     }
 
     public func execute(_ sql: String) async throws -> Int {

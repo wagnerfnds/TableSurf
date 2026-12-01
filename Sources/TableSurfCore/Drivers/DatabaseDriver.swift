@@ -32,10 +32,13 @@ func utf8SafePrefix(_ buffer: ByteBuffer, limit: Int) -> ByteBuffer {
 public struct RowBatch: Sendable {
     public let columns: [String]
     public let rows: [[SQLValue]]
+    /// Tipos das colunas, como em `QueryResult.columnTypes`.
+    public let columnTypes: [String]?
 
-    public init(columns: [String], rows: [[SQLValue]]) {
+    public init(columns: [String], rows: [[SQLValue]], columnTypes: [String]? = nil) {
         self.columns = columns
         self.rows = rows
+        self.columnTypes = columnTypes
     }
 }
 
@@ -130,7 +133,7 @@ public extension DatabaseDriver {
         var index = 0
         repeat {
             let end = min(index + batchSize, result.rows.count)
-            try onBatch(RowBatch(columns: result.columns, rows: Array(result.rows[index..<end])))
+            try onBatch(RowBatch(columns: result.columns, rows: Array(result.rows[index..<end]), columnTypes: result.columnTypes))
             index = end
         } while index < result.rows.count
     }

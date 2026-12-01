@@ -15,6 +15,7 @@ struct ConsoleScreen: View {
 
     @State private var editor = SQLEditorController()
     @State private var result: QueryResult?
+    @State private var blobPreview: BlobPreviewTarget?
     @State private var resultVersion = 0
     @State private var message: String?
     @State private var errorMessage: String?
@@ -90,6 +91,7 @@ struct ConsoleScreen: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .blobPreview($blobPreview)
         .shareSheet($sharedFile)
         .toast($notice)
         .onAppear {
@@ -222,7 +224,9 @@ struct ConsoleScreen: View {
                 )
             } else {
                 DataGrid(
-                    columns: result.columns.map { GridColumn(name: $0) },
+                    columns: result.columns.enumerated().map { index, name in
+                        GridColumn(name: name, type: result.type(ofColumn: index))
+                    },
                     rows: result.rows,
                     rowsVersion: resultVersion,
                     scrollResetToken: resultVersion,
@@ -257,7 +261,17 @@ struct ConsoleScreen: View {
     private func resultCellMenu(row: Int, col: Int) -> UIMenu? {
         guard let result, row < result.rows.count, col < result.rows[row].count else { return nil }
         let value = result.rows[row][col]
-        return UIMenu(title: result.columns[col], children: [
+        var children: [UIMenuElement] = []
+        if case .blob(let data) = value {
+            let kind = BlobInspector.kind(of: data)
+            children.append(UIAction(
+                title: kind.isImage ? "Ver imagem" : "Ver conteúdo",
+                image: UIImage(systemName: kind.isImage ? "photo" : "eye")
+            ) { _ in
+                blobPreview = BlobPreviewTarget(title: result.columns[col], data: data)
+            })
+        }
+        return UIMenu(title: result.columns[col], children: children + [
             UIAction(title: "Copiar valor", image: UIImage(systemName: "doc.on.doc")) { _ in
                 UIPasteboard.general.string = value.copyText
                 notice = "Valor copiado"
@@ -432,6 +446,7 @@ struct ConsoleScreen: View {
     private static func collect(_ statement: String, driver: any DatabaseDriver, cancel token: CancelToken) async throws -> QueryResult {
         final class Sink: @unchecked Sendable {
             var columns: [String] = []
+            var columnTypes: [String]?
             var rows: [[SQLValue]] = []
         }
         let sink = Sink()
@@ -439,16 +454,19 @@ struct ConsoleScreen: View {
             // previewLimit nil: o console mostra os valores íntegros de propósito.
             try await driver.streamQuery(statement, batchSize: 500, previewLimit: nil) { batch in
                 if token.isCancelled { throw CancellationError() }
-                if sink.columns.isEmpty { sink.columns = batch.columns }
+                if sink.columns.isEmpty {
+                    sink.columns = batch.columns
+                    sink.columnTypes = batch.columnTypes
+                }
                 sink.rows.append(contentsOf: batch.rows)
             }
         } catch {
             if error is CancellationError || token.isCancelled {
-                return QueryResult(columns: sink.columns, rows: sink.rows)
+                return QueryResult(columns: sink.columns, rows: sink.rows, columnTypes: sink.columnTypes)
             }
             throw error
         }
-        return QueryResult(columns: sink.columns, rows: sink.rows)
+        return QueryResult(columns: sink.columns, rows: sink.rows, columnTypes: sink.columnTypes)
     }
 
     private func cancelRunningQuery() {
@@ -507,9 +525,19 @@ private struct ResultRowView: View {
                 ForEach(Array(result.columns.enumerated()), id: \.offset) { index, column in
                     let value = index < result.rows[row].count ? result.rows[row][index] : .null
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(column).font(.subheadline.weight(.semibold))
+                        HStack(spacing: 6) {
+                            Text(column).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            if let type = result.type(ofColumn: index) {
+                                Text(type)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
                         if value == .null {
                             Text("NULL").font(.body.monospaced().italic()).foregroundStyle(.tertiary)
+                        } else if case .blob(let data) = value {
+                            BlobFieldView(title: column, data: data)
                         } else {
                             Text(value.display)
                                 .font(.body.monospaced())
