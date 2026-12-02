@@ -64,6 +64,20 @@ struct ConnectionFormView: View {
                         }
                     }
                 }
+                if !folders.isEmpty {
+                    Picker("Pasta", selection: $config.folderID) {
+                        Text("Nenhuma").tag(UUID?.none)
+                        ForEach(folders) { folder in
+                            Label(folder.name, systemImage: "folder").tag(Optional(folder.id))
+                        }
+                    }
+                }
+            }
+            .onChange(of: workspaceID) {
+                // Pasta é do workspace: trocar de workspace tira a conexão da pasta antiga.
+                if let folderID = config.folderID, !folders.contains(where: { $0.id == folderID }) {
+                    config.folderID = nil
+                }
             }
 
             if config.engine == .sqlite {
@@ -499,6 +513,12 @@ struct ConnectionFormView: View {
             let host = config.host.trimmingCharacters(in: .whitespaces)
             return config.database.isEmpty ? host : "\(config.database) @ \(host)"
         }
+    }
+
+    /// Pastas do workspace escolhido (ou do primeiro, numa conexão nova sem workspace).
+    private var folders: [ConnectionFolder] {
+        let id = workspaceID ?? state.workspaces.first?.id
+        return state.workspaces.first { $0.id == id }?.folders ?? []
     }
 
     private func save() {

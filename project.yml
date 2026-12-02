@@ -121,6 +121,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "O TableSurf acessa servidores de banco de dados na sua rede local."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "O TableSurf salva em Fotos as imagens guardadas em colunas do banco, quando você pede."
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UISupportsDocumentBrowser: NO
         INFOPLIST_KEY_UIFileSharingEnabled: YES

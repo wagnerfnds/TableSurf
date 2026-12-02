@@ -23,6 +23,7 @@ struct SettingsScreen: View {
                     ForEach(RowDensity.allCases) { Text($0.label).tag($0) }
                 }
                 Toggle("Linhas zebradas", isOn: $settings.zebraStripes)
+                Toggle("Cores por tipo de dado", isOn: $settings.typeColors)
                 Picker("Linhas por página", selection: $settings.pageSize) {
                     ForEach(AppSettings.pageSizeChoices, id: \.self) { Text($0.formatted()).tag($0) }
                 }

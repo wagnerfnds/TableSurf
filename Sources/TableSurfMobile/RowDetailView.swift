@@ -168,7 +168,7 @@ struct RowDetailView: View {
     private func editor(index: Int, column: DatabaseColumn, value: SQLValue) -> some View {
         let isBool = column.type.lowercased().contains("bool") || column.type.lowercased() == "tinyint(1)"
         if case .blob(let data) = value {
-            Chip(text: "BLOB · \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))", systemImage: "shippingbox")
+            BlobFieldView(title: column.name, data: data)
         } else if value.isTruncated {
             Text(value.display)
                 .font(.callout.monospaced())

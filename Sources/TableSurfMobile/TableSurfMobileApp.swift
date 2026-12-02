@@ -52,6 +52,18 @@ struct RootView: View {
             DetailView()
         }
         .navigationSplitViewStyle(.balanced)
+        // Modo foco: só o conteúdo (console/grid) na tela. Os controles do próprio
+        // sistema também mudam a visibilidade — o estado acompanha nos dois sentidos.
+        .onChange(of: navigator.focusMode) { _, focused in
+            let target: NavigationSplitViewVisibility = focused ? .detailOnly : .all
+            if columnVisibility != target {
+                withAnimation { columnVisibility = target }
+            }
+        }
+        .onChange(of: columnVisibility) { _, visibility in
+            let focused = visibility == .detailOnly
+            if navigator.focusMode != focused { navigator.focusMode = focused }
+        }
         .task { await reconnectLastIfWanted() }
         .onChange(of: navigator.connectionID) { _, id in
             state.selectedConnectionID = id
@@ -82,6 +94,7 @@ struct RootView: View {
 struct DetailView: View {
     @Environment(AppState.self) private var state
     @Environment(Navigator.self) private var navigator
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         Group {
@@ -104,6 +117,31 @@ struct DetailView: View {
                 )
             }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarLeading) {
+                if let previous = navigator.backStack.last {
+                    Button {
+                        navigator.goBack()
+                    } label: {
+                        Label("Voltar para \(previous.title)", systemImage: "chevron.backward")
+                    }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help("Voltar para \(previous.title)")
+                }
+                // No iPhone as colunas já viram pilha: não há o que recolher.
+                if sizeClass == .regular {
+                    Button {
+                        navigator.focusMode.toggle()
+                    } label: {
+                        Label(
+                            navigator.focusMode ? "Mostrar tabelas" : "Recolher tabelas",
+                            systemImage: navigator.focusMode ? "sidebar.left" : "arrow.up.left.and.arrow.down.right"
+                        )
+                    }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                }
+            }
+        }
     }
 }
 
@@ -111,6 +149,13 @@ struct DetailView: View {
 enum DetailRoute: Hashable {
     case table(String)
     case console
+
+    var title: String {
+        switch self {
+        case .table(let name): name
+        case .console: "Console SQL"
+        }
+    }
 }
 
 /// Estado de navegação do app (conexão aberta, rota de detalhe) e o cache dos modelos
@@ -121,10 +166,29 @@ enum DetailRoute: Hashable {
 final class Navigator {
     var connectionID: UUID? {
         didSet {
-            if connectionID != oldValue { route = nil }
+            if connectionID != oldValue {
+                route = nil
+                consoleSnapshots = [:]
+            }
         }
     }
-    var route: DetailRoute?
+    var route: DetailRoute? {
+        didSet {
+            // Escolher algo na barra lateral começa um caminho novo; só seguir FK e
+            // voltar mexem na pilha.
+            if !isMovingThroughHistory { backStack.removeAll() }
+        }
+    }
+    /// De onde se veio seguindo chaves estrangeiras (o mais recente por último).
+    private(set) var backStack: [DetailRoute] = []
+    @ObservationIgnored private var isMovingThroughHistory = false
+
+    /// Só o conteúdo na tela (conexões e tabelas recolhidas), para focar no SQL.
+    var focusMode = false
+
+    /// Resultado do console guardado ao sair dele (seguir uma FK, abrir uma tabela):
+    /// a view é recriada na volta e o resultado reaparece em vez de sumir.
+    @ObservationIgnored var consoleSnapshots: [UUID: ConsoleSnapshot] = [:]
 
     /// Muda quando o banco ativo troca: entra no `id` da view de tabela para que uma
     /// tabela homônima de outro banco não herde o estado da anterior.
@@ -144,6 +208,23 @@ final class Navigator {
         route = .table(table)
     }
 
+    /// Segue uma chave estrangeira: abre a tabela referenciada filtrada e guarda a tela
+    /// atual para o botão Voltar.
+    func follow(table: String, filter: TableLinkFilter) {
+        isMovingThroughHistory = true
+        defer { isMovingThroughHistory = false }
+        if let route { backStack.append(route) }
+        if backStack.count > 30 { backStack.removeFirst(backStack.count - 30) }
+        open(table: table, filter: filter)
+    }
+
+    func goBack() {
+        guard let previous = backStack.popLast() else { return }
+        isMovingThroughHistory = true
+        defer { isMovingThroughHistory = false }
+        route = previous
+    }
+
     func model(for table: String, driver: any DatabaseDriver, settings: AppSettings) -> TableDataModel {
         let key = modelKey(table)
         if let existing = tableModels[key], existing.driverIdentity == ObjectIdentifier(driver as AnyObject) {
@@ -161,6 +242,7 @@ final class Navigator {
         let prefix = connectionID.uuidString + "/"
         tableModels = tableModels.filter { !$0.key.hasPrefix(prefix) }
         databaseKey = UUID().uuidString
+        consoleSnapshots[connectionID] = nil
         if case .table = route, self.connectionID == connectionID { route = nil }
     }
 

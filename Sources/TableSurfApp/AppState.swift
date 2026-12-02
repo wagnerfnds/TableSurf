@@ -99,6 +99,68 @@ final class AppState {
         workspaces.first { $0.connections.contains { $0.id == connectionID } }
     }
 
+    // MARK: - Pastas
+
+    @discardableResult
+    func addFolder(named name: String, to workspaceID: UUID) -> UUID? {
+        guard let index = workspaces.firstIndex(where: { $0.id == workspaceID }) else { return nil }
+        let folder = ConnectionFolder(name: name)
+        workspaces[index].folders.append(folder)
+        persist()
+        return folder.id
+    }
+
+    func renameFolder(_ folderID: UUID, in workspaceID: UUID, to name: String) {
+        guard let (workspaceIndex, folderIndex) = folderPosition(folderID, in: workspaceID) else { return }
+        workspaces[workspaceIndex].folders[folderIndex].name = name
+        persist()
+    }
+
+    func setFolderCollapsed(_ folderID: UUID, in workspaceID: UUID, collapsed: Bool) {
+        guard let (workspaceIndex, folderIndex) = folderPosition(folderID, in: workspaceID),
+              workspaces[workspaceIndex].folders[folderIndex].isCollapsed != collapsed
+        else { return }
+        workspaces[workspaceIndex].folders[folderIndex].isCollapsed = collapsed
+        persist()
+    }
+
+    /// Remove só a pasta: as conexões dela ficam soltas no workspace, nunca são apagadas.
+    func deleteFolder(_ folderID: UUID, in workspaceID: UUID) {
+        guard let (workspaceIndex, _) = folderPosition(folderID, in: workspaceID) else { return }
+        workspaces[workspaceIndex].folders.removeAll { $0.id == folderID }
+        for index in workspaces[workspaceIndex].connections.indices
+        where workspaces[workspaceIndex].connections[index].folderID == folderID {
+            workspaces[workspaceIndex].connections[index].folderID = nil
+        }
+        persist()
+    }
+
+    /// Move a conexão para outro workspace e/ou pasta (`folderID` nil = fora de pasta).
+    func moveConnection(_ connectionID: UUID, to workspaceID: UUID, folder folderID: UUID?) {
+        guard let source = workspaces.firstIndex(where: { $0.connections.contains { $0.id == connectionID } }),
+              let position = workspaces[source].connections.firstIndex(where: { $0.id == connectionID }),
+              let target = workspaces.firstIndex(where: { $0.id == workspaceID })
+        else { return }
+        var connection = workspaces[source].connections[position]
+        connection.folderID = folderID.flatMap { id in
+            workspaces[target].folders.contains { $0.id == id } ? id : nil
+        }
+        if source == target {
+            workspaces[source].connections[position] = connection
+        } else {
+            workspaces[source].connections.remove(at: position)
+            workspaces[target].connections.append(connection)
+        }
+        persist()
+    }
+
+    private func folderPosition(_ folderID: UUID, in workspaceID: UUID) -> (Int, Int)? {
+        guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
+              let folderIndex = workspaces[workspaceIndex].folders.firstIndex(where: { $0.id == folderID })
+        else { return nil }
+        return (workspaceIndex, folderIndex)
+    }
+
     // MARK: - Conexões
 
     func addConnection(_ config: ConnectionConfig, sshSecret: String? = nil, to workspaceID: UUID) {

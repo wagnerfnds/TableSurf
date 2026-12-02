@@ -68,10 +68,19 @@ for touch:
 - **Filters** as removable chips, **pull to refresh**, sort by tapping a header
 - **SQL console** with syntax highlighting, autocomplete suggestions and SQL keys above the
   keyboard, run selection / statement under cursor, cancel, history and saved queries
+- **Column types** in the result header and row form, for tables and console results alike
+- **Values colored by type** (numbers, dates, JSON) with a type icon in each header, and
+  **keys marked in the header**; a foreign key cell has a button that opens the referenced
+  row, in tables and in console results too (the source column is tracked through aliases
+  and joins), with a back button to return
+- **Images stored in BLOB columns** (PNG, JPEG, GIF, WebP, HEIC…) show as thumbnails in the
+  grid and open full screen with zoom, share and save to Photos; other blobs open as text or hex
+- **Folders** inside each workspace to organize connections, collapsible, with "Move to…"
 - Structure editing, relations, triggers and DDL; CSV/JSON/SQL export and dumps through
   the share sheet
 - SQLite files are imported from the Files app (they live in *On My iPhone › TableSurf*)
-- On iPad, a three-column layout (connections › tables › content) with keyboard shortcuts
+- On iPad, a three-column layout (connections › tables › content) with keyboard shortcuts;
+  the first two columns collapse to leave the console or grid full width
 
 SSH tunnels rely on the system `ssh` and are macOS only for now.
 

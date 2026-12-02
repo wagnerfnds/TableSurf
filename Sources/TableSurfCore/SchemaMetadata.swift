@@ -317,11 +317,11 @@ public enum SchemaMetadata {
         "'\(escape(driver.quoteIdentifier(table)))'::regclass"
     }
 
-    private static func escape(_ value: String) -> String {
+    static func escape(_ value: String) -> String {
         value.replacingOccurrences(of: "'", with: "''")
     }
 
-    private static func text(_ row: [SQLValue], _ index: Int) -> String {
+    static func text(_ row: [SQLValue], _ index: Int) -> String {
         index < row.count ? row[index].display : ""
     }
 

@@ -7,16 +7,21 @@ struct GridColumn: Equatable {
     var name: String
     var type: String?
     var isPrimaryKey = false
+    /// Tabela para onde a coluna aponta, quando é FK de coluna única.
+    var foreignTable: String?
 
-    init(name: String, type: String? = nil, isPrimaryKey: Bool = false) {
+    init(name: String, type: String? = nil, isPrimaryKey: Bool = false, foreignTable: String? = nil) {
         self.name = name
         self.type = type
         self.isPrimaryKey = isPrimaryKey
+        self.foreignTable = foreignTable
     }
 
-    init(column: DatabaseColumn) {
-        self.init(name: column.name, type: column.type, isPrimaryKey: column.isPrimaryKey)
+    init(column: DatabaseColumn, foreignTable: String? = nil) {
+        self.init(name: column.name, type: column.type, isPrimaryKey: column.isPrimaryKey, foreignTable: foreignTable)
     }
+
+    var category: ColumnTypeCategory? { ColumnTypeCategory(typeName: type) }
 }
 
 /// Grid de dados para o toque, sobre `UICollectionView` + `SpreadsheetLayout`.
@@ -39,11 +44,15 @@ struct DataGrid: UIViewRepresentable {
     var linkColumns: Set<Int> = []
     var rowHeight: CGFloat
     var zebra: Bool
+    /// Valores coloridos pelo tipo da coluna.
+    var typeColors = true
     var fontSize: CGFloat = 13
     var selectedRow: Int?
 
     var onTapCell: ((_ row: Int, _ col: Int) -> Void)?
     var onTapHeader: ((_ col: Int) -> Void)?
+    /// Toque no botão de FK de uma célula de `linkColumns`.
+    var onTapLink: ((_ row: Int, _ col: Int) -> Void)?
     var onNearEnd: (() -> Void)?
     var onRefresh: (() async -> Void)?
     var cellMenu: ((_ row: Int, _ col: Int) -> UIMenu?)?
@@ -92,6 +101,7 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
     private var scrollResetToken = 0
     private var fontSize: CGFloat = 0
     private var widthsKey: [String] = []
+    private var categories: [ColumnTypeCategory?] = []
     private var selectedCell: (row: Int, col: Int)?
     private var nearEndRequested = false
     private var refresh: UIRefreshControl?
@@ -119,9 +129,13 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
 
         var needsReload = false
         let columnsChanged = config.columns != columns
+        // Chaves (PK/FK) chegam depois das linhas e mudam só o enfeite das colunas:
+        // isso recarrega, mas não volta a rolagem ao início.
+        let columnNamesChanged = config.columns.map(\.name) != columns.map(\.name)
         if columnsChanged || config.rowsVersion != rowsVersion {
             let wasEmpty = rows.isEmpty
             columns = config.columns
+            categories = columns.map(\.category)
             rows = config.rows
             rowsVersion = config.rowsVersion
             nearEndRequested = false
@@ -133,7 +147,7 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
                 widthsKey = key
                 layout.measuredWidths = measureWidths()
             }
-            if columnsChanged || wasEmpty { selectedCell = nil }
+            if columnNamesChanged || wasEmpty { selectedCell = nil }
             needsReload = true
         }
         if layout.rowCount != rows.count { layout.rowCount = rows.count }
@@ -148,7 +162,7 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
             needsReload = true
         }
 
-        let resetScroll = columnsChanged || config.scrollResetToken != scrollResetToken
+        let resetScroll = columnNamesChanged || config.scrollResetToken != scrollResetToken
         scrollResetToken = config.scrollResetToken
         if needsReload {
             collectionView.reloadData()
@@ -158,6 +172,7 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
         } else if previous?.sortColumn != config.sortColumn
                     || previous?.sortAscending != config.sortAscending
                     || previous?.zebra != config.zebra
+                    || previous?.typeColors != config.typeColors
                     || previous?.selectedRow != config.selectedRow
                     || previous?.linkColumns != config.linkColumns {
             reconfigureVisible()
@@ -213,14 +228,17 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
                 switch row[index] {
                 case .null: length = 4
                 case .text(let text): length = min(text.count, 48)
+                // Rótulo "PNG · 24 KB" + espaço da miniatura (~4 caracteres).
+                case .blob(let data): length = BlobInspector.label(for: data).count + 4
                 default: length = min(row[index].display.count, 48)
                 }
                 if length > longest { longest = length }
             }
             let headerWidth = (column.name as NSString).size(withAttributes: [.font: headerFont]).width
-                + (column.isPrimaryKey ? 16 : 0) + 20
+                + CGFloat([column.isPrimaryKey, column.foreignTable != nil, column.category.flatMap(GridPalette.symbol) != nil]
+                    .filter { $0 }.count) * 16 + 20
             let typeWidth = CGFloat(min((column.type ?? "").count, 24)) * 6.2
-            let contentWidth = CGFloat(longest) * charWidth + 20
+            let contentWidth = CGFloat(longest) * charWidth + 20 + (config?.linkColumns.contains(index) == true ? 22 : 0)
             return min(280, max(72, headerWidth, typeWidth + 16, contentWidth))
         }
     }
@@ -241,7 +259,7 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
             } else {
                 let column = columns[col]
                 let sort: Bool? = config?.sortColumn == column.name ? config?.sortAscending : nil
-                cell.configure(column: column, sort: sort)
+                cell.configure(column: column, sort: sort, colorize: config?.typeColors ?? true)
             }
             return cell
         }
@@ -268,10 +286,13 @@ final class GridCoordinator: NSObject, UICollectionViewDataSource, UICollectionV
             value: value,
             deferred: config?.deferredColumns.contains(col) == true,
             isLink: config?.linkColumns.contains(col) == true,
+            category: col < categories.count ? categories[col] : nil,
+            colorize: config?.typeColors ?? true,
             font: font,
             italicFont: italicFont,
             background: background,
-            columnName: columns[col].name
+            columnName: columns[col].name,
+            onLink: config?.onTapLink.map { handler in { handler(row, col) } }
         )
         return cell
     }

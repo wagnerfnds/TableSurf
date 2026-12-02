@@ -61,6 +61,7 @@ private struct TableDataPane: View {
     @State private var sharedFile: SharedFile?
     @State private var exportProgress: String?
     @State private var deletingRow: Int?
+    @State private var blobPreview: BlobPreviewTarget?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,12 +89,13 @@ private struct TableDataPane: View {
             NavigationStack {
                 RowDetailView(model: model, target: target) { link in
                     detail = nil
-                    navigator.open(table: link.table, filter: link.filter)
+                    navigator.follow(table: link.table, filter: link.filter)
                 }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .blobPreview($blobPreview)
         .sheet(isPresented: $showFilters) {
             NavigationStack {
                 FilterSheet(model: model)
@@ -126,7 +128,9 @@ private struct TableDataPane: View {
 
     private var grid: some View {
         DataGrid(
-            columns: model.columns.map(GridColumn.init(column:)),
+            columns: model.columns.enumerated().map { index, column in
+                GridColumn(column: column, foreignTable: model.linkColumns[index]?.referencedTable)
+            },
             rows: model.rows,
             rowsVersion: model.rowsVersion,
             scrollResetToken: model.firstPageVersion,
@@ -136,6 +140,7 @@ private struct TableDataPane: View {
             linkColumns: Set(model.linkColumns.keys),
             rowHeight: settings.rowHeight,
             zebra: settings.zebraStripes,
+            typeColors: settings.typeColors,
             selectedRow: detail?.row,
             onTapCell: { row, col in
                 Haptics.selection()
@@ -145,6 +150,7 @@ private struct TableDataPane: View {
                 guard col < model.columns.count else { return }
                 Task { await model.toggleSort(model.columns[col].name) }
             },
+            onTapLink: { row, col in followLink(row: row, col: col) },
             onNearEnd: {
                 Task { await model.loadMore() }
             },
@@ -364,6 +370,38 @@ private struct TableDataPane: View {
             }
         })
 
+        // BLOB: a grade pode ter só um pedaço (ou nada) dos bytes — carrega o valor
+        // inteiro antes de abrir a imagem ou o hex.
+        let isBinary: Bool = {
+            switch value {
+            case .blob, .truncated(_, _, true): return true
+            default:
+                // Coluna adiada (não veio no SELECT da grade): decide pelo tipo declarado.
+                let type = column.type.lowercased()
+                return model.deferredColumns.contains(col) && ["blob", "bytea", "binary"].contains { type.contains($0) }
+            }
+        }()
+        if isBinary {
+            let isImage: Bool = {
+                if case .blob(let data) = value { return BlobInspector.imageFormat(of: data) != nil }
+                return false
+            }()
+            actions.insert(UIAction(
+                title: isImage ? "Ver imagem" : "Ver conteúdo",
+                image: UIImage(systemName: isImage ? "photo" : "eye")
+            ) { _ in
+                Task { @MainActor in
+                    if model.needsFullValue(row: row, col: col) { await model.loadFullValue(row: row, col: col) }
+                    guard row < model.rows.count, col < model.rows[row].count,
+                          case .blob(let data) = model.rows[row][col] else {
+                        model.notice = "Não foi possível carregar o conteúdo"
+                        return
+                    }
+                    blobPreview = BlobPreviewTarget(title: column.name, data: data)
+                }
+            }, at: 0)
+        }
+
         var navigation: [UIMenuElement] = []
         if !value.isTruncated, !model.deferredColumns.contains(col) {
             navigation.append(UIAction(
@@ -378,10 +416,7 @@ private struct TableDataPane: View {
                 title: "Abrir \(key.referencedTable)",
                 image: UIImage(systemName: "arrow.up.forward.circle")
             ) { _ in
-                navigator.open(
-                    table: key.referencedTable,
-                    filter: TableLinkFilter(column: key.referencedColumns[0], value: value.display)
-                )
+                followLink(row: row, col: col)
             })
         }
 
@@ -401,6 +436,18 @@ private struct TableDataPane: View {
             UIMenu(options: .displayInline, children: navigation),
             UIMenu(options: .displayInline, children: edit),
         ])
+    }
+
+    /// Abre a tabela referenciada pela FK da célula, filtrada pelo valor.
+    private func followLink(row: Int, col: Int) {
+        guard let key = model.linkColumns[col], row < model.rows.count, col < model.rows[row].count else { return }
+        let value = model.rows[row][col]
+        guard value != .null, !value.isTruncated else { return }
+        Haptics.tap()
+        navigator.follow(
+            table: key.referencedTable,
+            filter: TableLinkFilter(column: key.referencedColumns[0], value: value.display)
+        )
     }
 
     private func headerMenu(col: Int) -> UIMenu? {

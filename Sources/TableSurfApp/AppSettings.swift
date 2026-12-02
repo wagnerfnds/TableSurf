@@ -66,6 +66,7 @@ final class AppSettings {
         case rowDensity = "grid.rowDensity"
         case previewLimit = "grid.previewLimit"
         case zebraStripes = "grid.zebra"
+        case typeColors = "grid.typeColors"
         case appearance = "general.appearance"
         case historyLimit = "general.historyLimit"
         case defaultEngine = "general.defaultEngine"
@@ -89,6 +90,8 @@ final class AppSettings {
     var rowDensity: RowDensity { didSet { defaults.set(rowDensity.rawValue, forKey: Key.rowDensity.rawValue) } }
     var previewLimit: Int { didSet { defaults.set(previewLimit, forKey: Key.previewLimit.rawValue) } }
     var zebraStripes: Bool { didSet { defaults.set(zebraStripes, forKey: Key.zebraStripes.rawValue) } }
+    /// Valores coloridos pelo tipo da coluna (números, datas…), como no DBeaver.
+    var typeColors: Bool { didSet { defaults.set(typeColors, forKey: Key.typeColors.rawValue) } }
 
     // MARK: Geral
 
@@ -135,6 +138,7 @@ final class AppSettings {
         rowDensity = RowDensity(rawValue: defaults.string(forKey: Key.rowDensity.rawValue) ?? "") ?? .compact
         previewLimit = int(.previewLimit, 256)
         zebraStripes = bool(.zebraStripes, true)
+        typeColors = bool(.typeColors, true)
 
         appearance = AppearanceMode(rawValue: defaults.string(forKey: Key.appearance.rawValue) ?? "") ?? .system
         historyLimit = int(.historyLimit, 30)
@@ -157,6 +161,7 @@ final class AppSettings {
         rowDensity = .compact
         previewLimit = 256
         zebraStripes = true
+        typeColors = true
         appearance = .system
         historyLimit = 30
         defaultEngine = .postgres

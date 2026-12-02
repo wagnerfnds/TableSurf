@@ -217,10 +217,12 @@ public final class MySQLDriver: DatabaseDriver, @unchecked Sendable {
         guard let connection else { throw DriverError.notConnected }
         do {
             let mysqlRows = try await connection.simpleQuery(sql).get()
-            let columnNames = mysqlRows.first?.columnDefinitions.map(\.name) ?? []
+            let definitions = mysqlRows.first?.columnDefinitions ?? []
             return QueryResult(
-                columns: columnNames,
-                rows: mysqlRows.map { Self.decode(row: $0, previewLimit: previewLimit) }
+                columns: definitions.map(\.name),
+                rows: mysqlRows.map { Self.decode(row: $0, previewLimit: previewLimit) },
+                columnTypes: definitions.isEmpty ? nil : definitions.map(Self.typeName),
+                columnOrigins: definitions.isEmpty ? nil : definitions.map(Self.origin)
             )
         } catch {
             throw DriverError.queryFailed(String(describing: error))
@@ -238,6 +240,8 @@ public final class MySQLDriver: DatabaseDriver, @unchecked Sendable {
         // viver fora do frame async. As chamadas são seriais (uma thread só).
         final class Accumulator: @unchecked Sendable {
             var columns: [String] = []
+            var columnTypes: [String]?
+            var columnOrigins: [ColumnOrigin?]?
             var rows: [[SQLValue]] = []
             var failure: (any Error)?
         }
@@ -250,10 +254,13 @@ public final class MySQLDriver: DatabaseDriver, @unchecked Sendable {
                 if accumulator.failure != nil { return }
                 if accumulator.columns.isEmpty {
                     accumulator.columns = row.columnDefinitions.map(\.name)
+                    accumulator.columnTypes = row.columnDefinitions.map(Self.typeName)
+                    accumulator.columnOrigins = row.columnDefinitions.map(Self.origin)
                 }
                 accumulator.rows.append(Self.decode(row: row, previewLimit: previewLimit))
                 if accumulator.rows.count >= batchSize {
-                    let batch = RowBatch(columns: accumulator.columns, rows: accumulator.rows)
+                    let batch = RowBatch(columns: accumulator.columns, rows: accumulator.rows,
+                                     columnTypes: accumulator.columnTypes, columnOrigins: accumulator.columnOrigins)
                     accumulator.rows.removeAll(keepingCapacity: true)
                     do {
                         try onBatch(batch)
@@ -267,8 +274,50 @@ public final class MySQLDriver: DatabaseDriver, @unchecked Sendable {
         }
         if let failure = accumulator.failure { throw failure }
         if !accumulator.rows.isEmpty {
-            try onBatch(RowBatch(columns: accumulator.columns, rows: accumulator.rows))
+            try onBatch(RowBatch(columns: accumulator.columns, rows: accumulator.rows,
+                                     columnTypes: accumulator.columnTypes, columnOrigins: accumulator.columnOrigins))
         }
+    }
+
+    /// Tabela e coluna reais (`orgTable`/`orgName`, não os aliases da consulta).
+    static func origin(_ definition: MySQLProtocol.ColumnDefinition41) -> ColumnOrigin? {
+        guard !definition.orgTable.isEmpty, !definition.orgName.isEmpty else { return nil }
+        return .named(schema: definition.schema.isEmpty ? nil : definition.schema,
+                      table: definition.orgTable, column: definition.orgName)
+    }
+
+    /// Nome SQL do tipo de uma coluna do resultado. O protocolo manda TEXT e BLOB com o
+    /// mesmo código (e VARCHAR/VARBINARY idem): o que separa é o charset `binary` (63).
+    static func typeName(_ definition: MySQLProtocol.ColumnDefinition41) -> String {
+        let binary = definition.characterSet == .binary
+        var name: String
+        switch definition.columnType {
+        case .tiny: name = "tinyint"
+        case .short: name = "smallint"
+        case .int24: name = "mediumint"
+        case .long: name = "int"
+        case .longlong: name = "bigint"
+        case .float: name = "float"
+        case .double: name = "double"
+        case .decimal, .newdecimal: name = "decimal"
+        case .date, .newdate: name = "date"
+        case .time, .time2: name = "time"
+        case .datetime, .datetime2: name = "datetime"
+        case .timestamp, .timestamp2: name = "timestamp"
+        case .year: name = "year"
+        case .varchar, .varString: name = binary ? "varbinary" : "varchar"
+        case .string: name = binary ? "binary" : "char"
+        case .bit: name = "bit"
+        case .json: name = "json"
+        case .`enum`: name = "enum"
+        case .set: name = "set"
+        case .geometry: name = "geometry"
+        case .tinyBlob, .mediumBlob, .longBlob, .blob: name = binary ? "blob" : "text"
+        case .null: name = "null"
+        default: name = "tipo \(definition.columnType.rawValue)"
+        }
+        if definition.flags.contains(.COLUMN_UNSIGNED) { name += " unsigned" }
+        return name
     }
 
     /// Decodifica por POSIÇÃO. `MySQLRow.column(_:)` faz busca linear por nome a cada
