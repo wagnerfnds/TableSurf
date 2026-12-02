@@ -70,6 +70,9 @@ for touch:
   keyboard, run selection / statement under cursor, cancel, history and saved queries
 - Structure editing, relations, triggers and DDL; CSV/JSON/SQL export and dumps through
   the share sheet
+- **SQL scripts** saved as real `.sql` files in folders (*On My iPhone › TableSurf › Scripts*),
+  opened in the console and saved automatically; drop a DBeaver `Scripts` folder there to
+  bring yours along. Saved queries from earlier versions become scripts
 - SQLite files are imported from the Files app (they live in *On My iPhone › TableSurf*)
 - On iPad, a three-column layout (connections › tables › content) with keyboard shortcuts
 

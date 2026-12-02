@@ -168,6 +168,28 @@ struct DatabaseView: View {
                             .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                 }
+                NavigationLink(value: DetailRoute.scripts) {
+                    Label {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Scripts").font(.body.weight(.medium))
+                                Text(consoleScriptCaption)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Text("\(ScriptLibrary.shared.tree.scriptCount)")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "doc.text.fill")
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                }
             }
 
             Section {
@@ -235,7 +257,8 @@ struct DatabaseView: View {
         Button {
             let console = consoleTab()
             let quoted = driver?.quoteIdentifier(table.name) ?? table.name
-            console.sqlText = "SELECT * FROM \(quoted) LIMIT 100;"
+            // Não escreve por cima de um script aberto: o console vira avulso antes.
+            console.detachScript(replacingWith: "SELECT * FROM \(quoted) LIMIT 100;")
             navigator.route = .console
         } label: { Label("SELECT no console", systemImage: "terminal") }
         Button {
@@ -315,6 +338,14 @@ struct DatabaseView: View {
     }
 
     // MARK: - Ações
+
+    /// Script aberto no console desta conexão, ou um convite a criar um.
+    private var consoleScriptCaption: String {
+        if let name = session.tabs.first(where: { $0.kind == .query })?.scriptName {
+            return "Aberto: \(name)"
+        }
+        return "Consultas guardadas em .sql"
+    }
 
     private func consoleTab() -> EditorTab {
         session.tabs.first { $0.kind == .query } ?? session.newQuery()

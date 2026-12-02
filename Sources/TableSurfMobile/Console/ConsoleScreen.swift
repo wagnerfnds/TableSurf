@@ -28,6 +28,11 @@ struct ConsoleScreen: View {
     @State private var detailRow: Int?
     @State private var dragStart: Double?
     @State private var notice: String?
+    @State private var libraryMode: QueryLibrarySheet.Mode = .history
+    @State private var autosaveTask: Task<Void, Never>?
+    @State private var scriptPrompt: ScriptPrompt?
+    @State private var scriptName = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     private var session: ConnectionSession { state.session(for: connectionID) }
 
@@ -68,14 +73,22 @@ struct ConsoleScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle("Console SQL")
+        .navigationTitle(tab.scriptName ?? "Console SQL")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleMenu { scriptMenu }
         .toolbar { toolbar }
         .sheet(isPresented: $showLibrary) {
             NavigationStack {
-                QueryLibrarySheet(session: session, currentSQL: tab.sqlText) { sql in
-                    tab.sqlText = sql
-                }
+                QueryLibrarySheet(
+                    session: session,
+                    currentScript: tab.scriptURL,
+                    onPick: { sql in
+                        // Do histórico vem uma consulta avulsa: não vai por cima do script.
+                        tab.detachScript(replacingWith: sql)
+                    },
+                    onOpenScript: { url in openScript(url) },
+                    initialMode: libraryMode
+                )
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -95,6 +108,119 @@ struct ConsoleScreen: View {
         .onAppear {
             if tab.editorFraction == 0.5 { tab.editorFraction = 0.42 }
         }
+        // Salvamento automático do script: grava após uma pausa na digitação, ao sair
+        // do console e quando o app vai para o fundo.
+        .onChange(of: tab.sqlText) { scheduleAutosave() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { flushScript() }
+        }
+        .onDisappear { flushScript() }
+        .alert(scriptPrompt?.title ?? "", isPresented: .init(
+            get: { scriptPrompt != nil }, set: { if !$0 { scriptPrompt = nil } }
+        )) {
+            TextField("Nome do script", text: $scriptName)
+            Button(scriptPrompt == .rename ? "Renomear" : "Salvar") { commitScriptPrompt() }
+            Button("Cancelar", role: .cancel) { scriptPrompt = nil }
+        } message: {
+            if scriptPrompt == .saveAs {
+                Text("O texto do console vira um arquivo .sql em Scripts e passa a ser salvo automaticamente.")
+            }
+        }
+    }
+
+    // MARK: - Script
+
+    /// Menu do título do console: o que fazer com o script aberto (ou criar um).
+    @ViewBuilder
+    private var scriptMenu: some View {
+        if tab.scriptURL != nil {
+            Button { ask(.rename) } label: { Label("Renomear script", systemImage: "pencil") }
+            if let url = tab.scriptURL {
+                ShareLink(item: url) { Label("Compartilhar .sql", systemImage: "square.and.arrow.up") }
+            }
+            Button {
+                flushScript()
+                tab.detachScript(replacingWith: "")
+                result = nil
+                message = nil
+                errorMessage = nil
+            } label: { Label("Fechar script", systemImage: "xmark.circle") }
+        } else {
+            Button { ask(.saveAs) } label: { Label("Salvar como script…", systemImage: "doc.badge.plus") }
+                .disabled(sqlIsEmpty)
+        }
+        Button {
+            libraryMode = .scripts
+            showLibrary = true
+        } label: { Label("Abrir script…", systemImage: "doc.text") }
+        Button { ask(.new) } label: { Label("Novo script", systemImage: "square.and.pencil") }
+    }
+
+    private func ask(_ prompt: ScriptPrompt) {
+        scriptName = prompt == .rename ? (tab.scriptName ?? "") : ""
+        scriptPrompt = prompt
+    }
+
+    private func commitScriptPrompt() {
+        guard let prompt = scriptPrompt else { return }
+        scriptPrompt = nil
+        let library = ScriptLibrary.shared
+        let name = scriptName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            switch prompt {
+            case .saveAs:
+                let url = try library.createScript(named: name.isEmpty ? "Novo script" : name, in: nil, contents: tab.sqlText)
+                tab.scriptURL = url
+                tab.scriptSavedText = tab.sqlText
+                notice = "Salvo em Scripts"
+            case .new:
+                flushScript()
+                let url = try library.createScript(named: name.isEmpty ? "Novo script" : name, in: nil)
+                try tab.openScript(url)
+                result = nil
+                message = nil
+                errorMessage = nil
+            case .rename:
+                guard !name.isEmpty, let url = tab.scriptURL else { return }
+                flushScript()
+                try library.rename(url, to: name, state: state)
+            }
+            Haptics.success()
+        } catch {
+            notice = error.localizedDescription
+            Haptics.error()
+        }
+    }
+
+    private func openScript(_ url: URL) {
+        autosaveTask?.cancel()
+        do {
+            try tab.openScript(url)
+            result = nil
+            message = nil
+            errorMessage = nil
+        } catch {
+            notice = "Não foi possível abrir: \(error.localizedDescription)"
+            Haptics.error()
+        }
+    }
+
+    private func scheduleAutosave() {
+        guard tab.hasUnsavedScriptChanges else { return }
+        autosaveTask?.cancel()
+        let target = tab
+        autosaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            if !target.saveScript() { notice = "Não foi possível salvar o script" }
+        }
+    }
+
+    private func flushScript() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        guard tabRef != nil else { return }
+        if !tab.saveScript() { notice = "Não foi possível salvar o script" }
     }
 
     // MARK: - Editor
@@ -244,12 +370,19 @@ struct ConsoleScreen: View {
             } description: {
                 Text("Escreva uma consulta e toque em ▶︎. Com texto selecionado, só a seleção roda.")
             } actions: {
-                if !session.queryHistory.isEmpty || !state.savedQueries.isEmpty {
+                HStack {
                     Button {
+                        libraryMode = .scripts
                         showLibrary = true
-                    } label: { Label("Histórico e salvas", systemImage: "clock.arrow.circlepath") }
-                    .buttonStyle(.bordered)
+                    } label: { Label("Abrir script", systemImage: "doc.text") }
+                    if !session.queryHistory.isEmpty {
+                        Button {
+                            libraryMode = .history
+                            showLibrary = true
+                        } label: { Label("Histórico", systemImage: "clock.arrow.circlepath") }
+                    }
                 }
+                .buttonStyle(.bordered)
             }
         }
     }
@@ -310,9 +443,25 @@ struct ConsoleScreen: View {
                 }
                 .disabled(sqlIsEmpty)
                 Button {
+                    libraryMode = .history
                     showLibrary = true
                 } label: {
-                    Label("Histórico e salvas", systemImage: "books.vertical")
+                    Label("Histórico e scripts", systemImage: "books.vertical")
+                }
+                if tab.scriptURL != nil {
+                    Button {
+                        flushScript()
+                        notice = "Script salvo"
+                    } label: {
+                        Label("Salvar script", systemImage: "square.and.arrow.down")
+                    }
+                    .keyboardShortcut("s", modifiers: .command)
+                } else {
+                    Button { ask(.saveAs) } label: {
+                        Label("Salvar como script…", systemImage: "doc.badge.plus")
+                    }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(sqlIsEmpty)
                 }
                 if let result, !result.columns.isEmpty {
                     Menu {
@@ -325,7 +474,14 @@ struct ConsoleScreen: View {
                 }
                 Divider()
                 Button(role: .destructive) {
-                    tab.sqlText = ""
+                    // Com script aberto, "Limpar" fecha o script (já salvo) em vez de
+                    // apagar o conteúdo do arquivo.
+                    if tab.scriptURL != nil {
+                        flushScript()
+                        tab.detachScript(replacingWith: "")
+                    } else {
+                        tab.sqlText = ""
+                    }
                     result = nil
                     message = nil
                     errorMessage = nil
@@ -485,6 +641,18 @@ struct ConsoleScreen: View {
             sharedFile = SharedFile(url: url)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private enum ScriptPrompt: Equatable {
+    case saveAs, new, rename
+
+    var title: String {
+        switch self {
+        case .saveAs: "Salvar como script"
+        case .new: "Novo script"
+        case .rename: "Renomear script"
         }
     }
 }

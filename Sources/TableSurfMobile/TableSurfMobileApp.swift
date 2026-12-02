@@ -95,6 +95,8 @@ struct DetailView: View {
                 case .console:
                     ConsoleScreen(connectionID: id, driver: driver)
                         .id("\(id)/console")
+                case .scripts:
+                    ScriptsScreen(connectionID: id)
                 }
             } else {
                 ContentUnavailableView(
@@ -111,6 +113,7 @@ struct DetailView: View {
 enum DetailRoute: Hashable {
     case table(String)
     case console
+    case scripts
 }
 
 /// Estado de navegação do app (conexão aberta, rota de detalhe) e o cache dos modelos

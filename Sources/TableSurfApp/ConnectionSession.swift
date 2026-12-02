@@ -19,6 +19,12 @@ final class EditorTab: Identifiable {
     // Estado persistente de uma aba de consulta (sobrevive à troca de abas).
     var sqlText: String = ""
 
+    /// Script `.sql` aberto nesta aba (iOS). O texto é gravado de volta no arquivo
+    /// automaticamente; `nil` = console avulso, sem arquivo.
+    var scriptURL: URL?
+    /// Último texto gravado/lido do script — o que decide se há algo a salvar.
+    var scriptSavedText: String?
+
     /// Incrementado pelo ⌘R global; a view da aba observa e recarrega os dados.
     var reloadRequest = 0
 
